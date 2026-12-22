@@ -4499,10 +4499,18 @@ private:
                         //  - 4
                         // ref: https://github.com/ggml-org/llama.cpp/pull/20288
                         if (do_checkpoint) {
-                            static const int checkpoint_offsets[] = {4 + n_ubatch, 4};
+                            // A separate full microbatch drains a layer pipeline. Keep the final rollback point and user-message checkpoints.
+                            static const bool compact_tail = [] {
+                                const char * value = getenv("LLAMA_SERVER_COMPACT_TAIL");
+                                return value && strcmp(value, "1") == 0;
+                            }();
+                            const int checkpoint_offsets[] = {4 + n_ubatch, 4};
 
                             bool should_break = false;
                             for (int offset : checkpoint_offsets) {
+                                if (compact_tail && offset > 4 && slot.task->n_tokens() > 2*n_ubatch) {
+                                    continue;
+                                }
                                 const int n_last = std::min(n_batch, offset);
                                 if (slot.task->n_tokens() == slot.prompt.n_tokens() + n_last) {
                                     should_break = true;
