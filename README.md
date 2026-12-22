@@ -12,6 +12,23 @@ This fork optimizes [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) f
 
 The `lazarus` branch adds Pascal-specific CUDA kernels and optional CUDA graph replay. It also moves normalization to the GPU that consumes the result to reduce traffic over the narrow PCIe links. An optional server change keeps the last full prompt microbatch in the pipeline.
 
+## Measured performance
+
+On this six-card rig, pipelining processed prompts **2.69 times as fast** and cut median time to first token by **63%**. Generation speed stayed near 33 tokens/s.
+
+Each ten-minute run alternated uncached prose and code prompts of about 4,200 tokens, one request at a time, with 512 generated tokens per response. Both configurations used this fork's Pascal optimizations.
+
+| Metric | Serial processing | Pipelined processing |
+|---|---:|---:|
+| Prompt processing | 374 tokens/s | **1,004 tokens/s** |
+| Median time to first token | 11.31 s | **4.20 s** |
+| Generation speed | 33.34 tokens/s | 33.21 tokens/s |
+| Requests generating at least 30 tokens/s | 22 of 23 | 31 of 31 |
+
+In separate pipeline tests, a **32,753-token prompt** took 48.41 s to first token and generated 25.97 tokens/s. A **1920 x 1080 image** took 14.07 s to first token. The 192K context window is the configured capacity, not the benchmark prompt length.
+
+## Building this fork
+
 To use these changes, [build this branch from source](docs/build.md#cuda). The installation links and prebuilt binaries below are for upstream llama.cpp.
 
 ---
