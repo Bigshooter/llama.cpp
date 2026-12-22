@@ -14,9 +14,22 @@ The `lazarus` branch adds Pascal-specific CUDA kernels and optional CUDA graph r
 
 ## Measured performance
 
-On this six-card rig, pipelining processed prompts **2.69 times as fast** and cut median time to first token by **63%**. Generation speed stayed near 33 tokens/s.
+### Generation speed: stock llama.cpp vs. Lazarus
 
-Each ten-minute run alternated uncached prose and code prompts of about 4,200 tokens, one request at a time, with 512 generated tokens per response. Both configurations used this fork's Pascal optimizations.
+The Pascal changes increased generation speed by **10.2% on prose** and **7.1% on code**. We compared [unmodified llama.cpp at `3a4d30417`](https://github.com/ggml-org/llama.cpp/commit/3a4d30417d94d6856b60ea3fcf9d4817dd512c58) with the [Pascal patch](https://github.com/Bigshooter/llama.cpp/commit/afc5f5a3c39de1e55dc866c11f1cf6eecf9de4dd) before enabling prompt pipelining.
+
+| Workload | Stock generation | Lazarus generation | Stock first token | Lazarus first token |
+|---|---:|---:|---:|---:|
+| Prose (4,233 input tokens) | 28.46 tokens/s | **31.37 tokens/s** | 13.47 s | 11.67 s |
+| Code (4,225 input tokens) | 32.26 tokens/s | **34.55 tokens/s** | 13.12 s | 11.26 s |
+
+Each build generated 512 tokens once per uncached prompt using greedy decoding. Both used the same six GPUs, model, layer split, batch sizes and one-token MTP. The generated text matched exactly for each prompt. Generation speed excludes prompt processing.
+
+### Prompt processing: serial vs. pipelined Lazarus
+
+With the Pascal changes already in place, pipelining processed prompts **2.69 times as fast** and cut median time to first token by **63%**. Generation speed stayed near 33 tokens/s.
+
+These separate ten-minute runs used temperature 1.0 and alternated uncached prose and code prompts of about 4,200 tokens, one request at a time, with 512 generated tokens per response.
 
 | Metric | Serial processing | Pipelined processing |
 |---|---:|---:|
