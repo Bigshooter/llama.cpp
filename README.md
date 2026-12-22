@@ -1,4 +1,20 @@
-# llama.cpp
+# llama.cpp - Lazarus
+
+This fork optimizes [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) for a retired mining rig with **six NVIDIA GeForce GTX 1060 6 GB cards on PCIe x1 risers**. The goal is responsive text and image chat for one user.
+
+| Component | Tested setup |
+|---|---|
+| GPUs | NVIDIA Pascal (`sm_61`), 36 GiB of VRAM split across six cards |
+| Host | Intel Core i7-7700K, 32 GB RAM, ASUS PRIME H270-PLUS |
+| Build | Linux, CUDA 12.8 |
+| Model | Qwen4-35B-A3B in `UD-Q4_K_XL` GGUF format, with the BF16 vision projector |
+| Inference | 192K-token context, FP16 KV cache, one-token MTP speculative decoding |
+
+The `lazarus` branch adds Pascal-specific CUDA kernels and optional CUDA graph replay. It also moves normalization to the GPU that consumes the result to reduce traffic over the narrow PCIe links. An optional server change keeps the last full prompt microbatch in the pipeline.
+
+To use these changes, [build this branch from source](docs/build.md#cuda). The installation links and prebuilt binaries below are for upstream llama.cpp.
+
+---
 
 ![llama.cpp](https://raw.githubusercontent.com/ggml-org/llama-brand/refs/heads/master/logo/svg/cover/llama-cpp/cover-llama-cpp-dark.svg)
 
