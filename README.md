@@ -14,31 +14,34 @@ The `lazarus` branch adds Pascal-specific CUDA kernels and optional CUDA graph r
 
 ## Measured performance
 
-### Generation speed: stock llama.cpp vs. Lazarus
+On this rig, a 512-token response to a 4K prompt took **19.26 s instead of 30.41 s** at the median. Compared with [stock llama.cpp at `3a4d30417`](https://github.com/ggml-org/llama.cpp/commit/3a4d30417d94d6856b60ea3fcf9d4817dd512c58) using the original settings, the full setup processed prompts **3.25 times as fast** and generated tokens **11.4% faster**.
 
-The Pascal changes increased generation speed by **10.2% on prose** and **7.1% on code**. We compared [unmodified llama.cpp at `3a4d30417`](https://github.com/ggml-org/llama.cpp/commit/3a4d30417d94d6856b60ea3fcf9d4817dd512c58) with the [Pascal patch](https://github.com/Bigshooter/llama.cpp/commit/afc5f5a3c39de1e55dc866c11f1cf6eecf9de4dd) before enabling prompt pipelining.
+### What came from the code versus the settings?
 
-| Workload | Stock generation | Lazarus generation | Stock first token | Lazarus first token |
+| Configuration | Prompt tokens/s | Generated tokens/s | First token | Last token |
 |---|---:|---:|---:|---:|
-| Prose (4,233 input tokens) | 28.46 tokens/s | **31.37 tokens/s** | 13.47 s | 11.67 s |
-| Code (4,225 input tokens) | 32.26 tokens/s | **34.55 tokens/s** | 13.12 s | 11.26 s |
+| Stock, original settings | 310 | 30.58 | 13.63 s | 30.41 s |
+| Pascal patch, original settings | 357 | 33.44 | 11.84 s | 27.11 s |
+| Stock, tuned pipeline | 682 | 31.63 | 6.21 s | 22.17 s |
+| Pascal patch, tuned pipeline | 808 | 34.31 | 5.24 s | 20.10 s |
+| **Full Lazarus, including compact tail** | **1,009** | **34.05** | **4.20 s** | **19.26 s** |
 
-Each build generated 512 tokens once per uncached prompt using greedy decoding. Both used the same six GPUs, model, layer split, batch sizes and one-token MTP. The generated text matched exactly for each prompt. Generation speed excludes prompt processing.
+- **Configuration alone** increased stock prompt throughput by 2.20 times. The [full fork](https://github.com/Bigshooter/llama.cpp/tree/6e2dc9309553b6fd5af0ce3d6b022aa1d11b9407) added another 48% over tuned stock.
+- **At fixed settings**, the [Pascal patch](https://github.com/Bigshooter/llama.cpp/commit/afc5f5a3c39de1e55dc866c11f1cf6eecf9de4dd) improved generation by 9.4% with the original schedule and 8.5% with the pipeline. Generated text matched stock in all 20 comparisons. This is the cleanest measure of the code's effect on generation.
+- **Compact tail** cut another 1.04 s from median time to first token by skipping one checkpoint near the end of long prompts. It leaves one fewer restore point for edits. Changing batch boundaries can also change generated text and speculative acceptance, even with greedy decoding.
 
-### Prompt processing: serial vs. pipelined Lazarus
+Each configuration ran the same two uncached prompts (4,233 tokens of prose and 4,225 tokens for a coding task) five times each after warmup. One request ran at a time, with greedy decoding, one-token MTP and identical GPU power limits. Rates are aggregate throughput for each phase. Times are medians from request start. The pipeline changed `-b 2048 -ub 512` to `-b 4608 -ub 384`, removed the explicit CPU embedding override and set `CUDA_SCALE_LAUNCH_QUEUES=4x`.
 
-With the Pascal changes already in place, pipelining processed prompts **2.69 times as fast** and cut median time to first token by **63%**. Generation speed stayed near 33 tokens/s.
+### Other workloads
 
-These separate ten-minute runs used temperature 1.0 and alternated uncached prose and code prompts of about 4,200 tokens, one request at a time, with 512 generated tokens per response.
-
-| Metric | Serial processing | Pipelined processing |
+| Matched test | Stock, original settings | Full Lazarus |
 |---|---:|---:|
-| Prompt processing | 374 tokens/s | **1,004 tokens/s** |
-| Median time to first token | 11.31 s | **4.20 s** |
-| Generation speed | 33.34 tokens/s | 33.21 tokens/s |
-| Requests generating at least 30 tokens/s | 22 of 23 | 31 of 31 |
+| 4K prompts at temperature 1.0, 10 requests: generation | 30.05 tokens/s | 33.22 tokens/s |
+| 32,753-token prompt, one request: first token | 150.56 s | 49.25 s |
+| Same long prompt: generation | 21.82 tokens/s | 25.61 tokens/s |
+| 1920 x 1080 image, three requests: median first token | 17.50 s | 13.51 s |
 
-In separate pipeline tests, a **32,753-token prompt** took 48.41 s to first token and generated 25.97 tokens/s. A **1920 x 1080 image** took 14.07 s to first token. The 192K context window is the configured capacity, not the benchmark prompt length.
+The configured 192K context window is capacity, not the benchmark prompt length.
 
 ## Building this fork
 
