@@ -1231,6 +1231,29 @@ static void mul_mat_vec_q_moe_launch(
     }
 }
 
+// One warp per short row instead of four warps with idle lanes and a
+// shared-memory reduction. Keep the reference DP4A and summation order.
+template<int blocks>
+static __global__ void pascal_q8_short_2(const void * __restrict__ x, const block_q8_1 * __restrict__ y,
+                                        float * __restrict__ dst, int stride_y, int stride_dst) {
+    const int lane = threadIdx.x;
+    const int row = 4*blockIdx.x + threadIdx.y;
+    const int b = lane/4;
+    const int iqs = 2*(lane%4);
+#pragma unroll
+    for (int col = 0; col < 2; ++col) {
+        float v = vec_dot_q8_0_q8_1(x, y + col*stride_y + b, row*blocks + b, iqs);
+        if constexpr (blocks == 16) {
+            float hi = vec_dot_q8_0_q8_1(x, y + col*stride_y + b + 8, row*blocks + b + 8, iqs);
+            v = __fadd_rn(v, hi);
+        }
+        v = warp_reduce_sum<32, true>(v);
+        if (lane == 0) {
+            dst[col*stride_dst + row] = v;
+        }
+    }
+}
+
 template <ggml_type type>
 static void mul_mat_vec_q_switch_ncols_dst(
         const void * vx, const void * vy, const int32_t * ids, const ggml_cuda_mm_fusion_args_device fusion, float * dst,
@@ -1254,6 +1277,21 @@ static void mul_mat_vec_q_switch_ncols_dst(
     const mmvq_parameter_table_id table_id  = get_device_table_id(cc);
 
     const bool has_ids = ids != nullptr;
+
+    if constexpr (type == GGML_TYPE_Q8_0) {
+        if (cc == GGML_CUDA_CC_DP4A && !has_ids && ncols_dst == 2 && (ncols_x == 256 || ncols_x == 512) &&
+                stride_row_x == ncols_x / QK8_0 &&
+                nchannels_dst == 1 && nsamples_dst == 1 && nrows_x % 4 == 0) {
+            if (ncols_x == 256) {
+                pascal_q8_short_2<8><<<nrows_x/4, dim3(32, 4), 0, stream>>>(
+                    vx, (const block_q8_1 *) vy, dst, stride_col_y, stride_col_dst);
+            } else {
+                pascal_q8_short_2<16><<<nrows_x/4, dim3(32, 4), 0, stream>>>(
+                    vx, (const block_q8_1 *) vy, dst, stride_col_y, stride_col_dst);
+            }
+            return;
+        }
+    }
 
     // How the K loop divides up at the baseline block width, both decisions below use these.
     constexpr int qk                    = ggml_cuda_type_traits<type>::qk;
