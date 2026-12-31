@@ -1976,11 +1976,58 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
 
     const int i_gpu_start = std::max(n_layer_all + 1 - n_gpu_layers, 0);
     const int act_gpu_layers = devices.empty() ? 0 : std::min(n_gpu_layers, n_layer_all + 1);
+
+    // Optional explicit layer -> device map for non-contiguous placement:
+    // LLAMA_LAYER_DEVICE_MAP=dev0,dev1,... with one entry per layer plus the output layer.
+    // The map is ignored when it does not describe this model or references missing devices
+    // (e.g. when a draft model is pinned to a single GPU via --spec-draft-device).
+    std::vector<int> layer_device_map;
+    bool use_layer_map = false;
+    if (const char * env = std::getenv("LLAMA_LAYER_DEVICE_MAP"); env && *env) {
+        const char * p = env;
+        while (*p) {
+            char * end = nullptr;
+            const long v = std::strtol(p, &end, 10);
+            if (end == p) {
+                layer_device_map.clear();
+                break;
+            }
+            layer_device_map.push_back((int) v);
+            p = end;
+            if (*p == ',') {
+                ++p;
+            } else if (*p == '\0') {
+                break;
+            } else {
+                layer_device_map.clear();
+                break;
+            }
+        }
+        if (layer_device_map.size() >= (size_t) (n_layer_all + 1)) {
+            use_layer_map = true;
+            for (int i = 0; i <= n_layer_all; ++i) {
+                if (layer_device_map[i] < 0 || layer_device_map[i] >= (int) devices.size()) {
+                    use_layer_map = false;
+                    break;
+                }
+            }
+        }
+        if (use_layer_map) {
+            fprintf(stderr, "load_tensors: using LLAMA_LAYER_DEVICE_MAP for %d layers + output over %zu devices\n",
+                    n_layer_all, devices.size());
+        }
+    }
+
     auto get_layer_buft_list = [&](int il) -> llama_model::impl::layer_dev {
         const bool is_swa = il < n_layer_all && hparams.is_swa(il);
         if (il < i_gpu_start || (il - i_gpu_start) >= act_gpu_layers) {
             LLAMA_LOG_DEBUG("load_tensors: layer %3d assigned to device %s, is_swa = %d\n", il, ggml_backend_dev_name(cpu_dev), is_swa);
             return {cpu_dev, &pimpl->cpu_buft_list};
+        }
+        if (use_layer_map) {
+            auto * dev = devices.at(layer_device_map[il]).dev;
+            LLAMA_LOG_DEBUG("load_tensors: layer %3d assigned to device %s (map), is_swa = %d\n", il, ggml_backend_dev_name(dev), is_swa);
+            return {dev, &pimpl->gpu_buft_list.at(dev)};
         }
         const int layer_gpu = std::upper_bound(splits.begin(), splits.begin() + n_devices(), float(il - i_gpu_start)/act_gpu_layers) - splits.begin();
         auto * dev = devices.at(layer_gpu).dev;

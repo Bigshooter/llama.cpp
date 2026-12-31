@@ -355,10 +355,18 @@ void ggml_cuda_flash_attn_ext_compact_mask(
 #endif // !defined(GGML_USE_MUSA)
 }
 
-#ifdef GGML_USE_HIP
 bool ggml_cuda_flash_attn_ext_tile_shall_use_sparse(const int cc, const ggml_tensor * dst, const int DKQ, const int DV) {
+    static const bool disable_sparse = []() {
+        const char * env = getenv("GGML_CUDA_TILE_SPARSE");
+        return env && atoi(env) == 0;
+    }();
+    if (disable_sparse) {
+        return false;
+    }
+
     const ggml_tensor * Q    = dst->src[0];
     const ggml_tensor * K    = dst->src[1];
+    const ggml_tensor * V    = dst->src[2];
     const ggml_tensor * mask = dst->src[3];
 
     const int n_kv_max = ggml_get_op_params_i32(dst, 4);
@@ -444,9 +452,30 @@ bool ggml_cuda_flash_attn_ext_tile_shall_use_sparse(const int cc, const ggml_ten
         }
     }
 
+    // Pascal (sm_61) and older have no sparse MMA kernel. Use the generic tile kernel's
+    // sparse-compaction path for NemoChonk's 256-dim top-k (DSA) attention when the
+    // selected set is a small fraction of the KV cache; compacting the mask avoids dense
+    // O(n_kv^2) attention at long context.
+    if (GGML_CUDA_CC_IS_NVIDIA(cc) && !turing_mma_available(cc) &&
+            DKQ == 256 && DV == 256 &&
+            K->type == GGML_TYPE_F16 && V->type == GGML_TYPE_F16) {
+        if (n_kv_max * 4 > n_kv) {
+            return false;
+        }
+        const bool use = Q->ne[1] <= 8 ? n_kv >= 4096 : n_kv >= 8192;
+        if (use) {
+            static bool logged = false;
+            if (!logged) {
+                logged = true;
+                fprintf(stderr, "%s: sm_61 sparse tile attention active (n_kv=%lld n_kv_max=%d nq=%lld dkq=%d)\n",
+                        __func__, (long long) n_kv, n_kv_max, (long long) Q->ne[1], DKQ);
+            }
+        }
+        return use;
+    }
+
     return false;
 }
-#endif // GGML_USE_HIP
 
 bool ggml_cuda_flash_attn_ext_mma_f16_shall_use_sparse(const int cc, const ggml_tensor * dst, const int ncols1, const int ncols2) {
 #ifdef GGML_USE_MUSA
