@@ -657,6 +657,9 @@ llama_context::llama_context(
             cparams.offload_kqv &&
             !model.has_tensor_overrides() &&
             cparams.moe_cache_size == 0; // not supported by the MoE cache
+        if (const char * env = getenv("LLAMA_PIPELINE_DISABLE"); env && atoi(env) != 0) {
+            pipeline_parallel = false;
+        }
 
         // pipeline parallelism requires support for async compute and events in all devices
         if (pipeline_parallel) {
