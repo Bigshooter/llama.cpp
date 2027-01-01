@@ -56,6 +56,9 @@ static void ggml_cuda_mul_mat_q_switch_type(ggml_backend_cuda_context & ctx, con
         case GGML_TYPE_IQ1_S:
             mul_mat_q_case<GGML_TYPE_IQ1_S, GGML_PREC_Q8>(ctx, args, stream);
             break;
+        case GGML_TYPE_IQ1_M:
+            mul_mat_q_case<GGML_TYPE_IQ1_M, GGML_PREC_Q8>(ctx, args, stream);
+            break;
         case GGML_TYPE_IQ2_XXS:
             mul_mat_q_case<GGML_TYPE_IQ2_XXS, GGML_PREC_Q8>(ctx, args, stream);
             break;
@@ -295,7 +298,24 @@ void ggml_cuda_mul_mat_q(
                 break;
             }
         }
-        if (nstages_best == 0) {
+        // Optional override of the MoE tile width for benchmarking (8..64).
+        bool j_overridden = false;
+        if (ids) {
+            static const int j_override = []() {
+                const char * env = std::getenv("GGML_CUDA_MMQ_MOE_J");
+                return env ? std::atoi(env) : 0;
+            }();
+            if (j_override > 0) {
+                const ggml_cuda_mmq_config config = ggml_cuda_mmq_get_config(src0->type, j_override, fallback, cc, prec_src1);
+                if (config.type != GGML_TYPE_COUNT && mmq_get_nbytes_shared(config, cc) <= smpbo) {
+                    J_best        = j_override;
+                    nthreads_best = config.nthreads;
+                    nstages_best  = 0;
+                    j_overridden  = true;
+                }
+            }
+        }
+        if (nstages_best == 0 && !j_overridden) {
             J_best = ggml_cuda_mmq_get_J_best(src0->type, ncols_opt, fallback, cc, smpbo, prec_src1, &nthreads_best);
         }
     }
@@ -456,6 +476,7 @@ bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t
         case GGML_TYPE_Q6_K:
 // -------------------------------------------------
         case GGML_TYPE_IQ1_S:
+        case GGML_TYPE_IQ1_M:
         case GGML_TYPE_IQ2_XXS:
         case GGML_TYPE_IQ2_XS:
         case GGML_TYPE_IQ2_S:
@@ -479,6 +500,15 @@ bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t
     }
 
     if (!mmq_supported) {
+        return false;
+    }
+
+    // IQ1_M has a scalar DP4A MMQ implementation for Pascal (sm_61) only, with an env toggle for validation.
+    static const bool iq1_m_mmq_disabled = []() {
+        const char * env = std::getenv("GGML_CUDA_IQ1M_MMQ_DISABLE");
+        return env && std::atoi(env) != 0;
+    }();
+    if (type == GGML_TYPE_IQ1_M && (cc != GGML_CUDA_CC_DP4A || iq1_m_mmq_disabled)) {
         return false;
     }
 

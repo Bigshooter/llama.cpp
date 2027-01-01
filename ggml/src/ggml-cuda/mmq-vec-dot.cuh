@@ -527,6 +527,55 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 #endif // defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
 }
 
+// IQ1_M: q' = 8*(grid-1) +/- 1 is stored as signed int8 in x_qs; x_dm holds the two
+// per-16 scale factors; the activation scale is y_ds.x (no additive offset term).
+template <ggml_type type, int J, bool fallback> static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_iq1_m_q8_1(
+        const int * __restrict__ x, const int * __restrict__ y, float * __restrict__ sum, const int k00) {
+    constexpr int warp_size   = ggml_cuda_get_physical_warp_size();
+    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8) / warp_size;
+    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8);
+    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
+    constexpr int padding     = ggml_cuda_mmq_get_sram_padding(ggml_cuda_mmq_get_sram_layout(type, J, fallback, GGML_PREC_Q8));
+
+    const int   * x_qs = (const int   *) x;
+    const half2 * x_dm = (const half2 *) x_qs + 2*MMQ_TILE_NE_K + (padding == 1 ? 0 : (threadIdx.x / 8) % 4);
+    const int   * y_qs = (const int   *) y + 4;
+    const half2 * y_ds = (const half2 *) y;
+
+// #pragma unroll
+    for (int k01 = 0; k01 < MMQ_TILE_NE_K; k01 += QI8_1) {
+#pragma unroll
+        for (int j0 = 0; j0 < J; j0 += nwarps) {
+            const int j = j0 + threadIdx.y;
+
+#pragma unroll
+            for (int i0 = 0; i0 < I; i0 += warp_size) {
+                const int i = i0 + threadIdx.x;
+
+                int sumi0 = 0;
+                int sumi1 = 0;
+#pragma unroll
+                for (int k2 = 0; k2 < 8; ++k2) {
+                    const int xv = x_qs[i*sram_stride + k00 + k01 + k2];
+                    const int yv = y_qs[j*MMQ_TILE_Y_K + (k00 + k01 + k2) % MMQ_TILE_NE_K];
+                    if (k2 < 4) {
+                        sumi0 = ggml_cuda_dp4a(xv, yv, sumi0);
+                    } else {
+                        sumi1 = ggml_cuda_dp4a(xv, yv, sumi1);
+                    }
+                }
+
+                const int k0 = k00 + k01;
+                const half2 dm = x_dm[i*sram_stride + k0/QI8_1];
+                const half2 ds = y_ds[j*MMQ_TILE_Y_K + k01/QI8_1];
+                const float2 dmf = __half22float2(dm);
+                const float d8 = __low2float(ds);
+                sum[j0/nwarps*I/warp_size + i0/warp_size] += (sumi0*dmf.x + sumi1*dmf.y)*d8;
+            }
+        }
+    }
+}
+
 // Used for Q3_K, IQ2_S, and IQ2_XS:
 template <ggml_type type, int J, bool fallback, ggml_prec prec_src1> static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_q8_0_16_q8_1(
         const int * __restrict__ x, const int * __restrict__ y, float * __restrict__ sum, const int k00) {

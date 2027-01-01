@@ -2,6 +2,9 @@
 #include "llama-memory-hybrid-idx.h"
 #include "llama-memory-recurrent.h"
 
+#include <array>
+#include <cstdlib>
+
 void llama_model_nemochonk::load_arch_hparams(llama_model_loader & ml) {
     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS,  hparams.f_norm_rms_eps);
     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_EPS,      hparams.f_norm_eps);
@@ -249,6 +252,37 @@ ggml_tensor * llama_model_nemochonk::graph::build_trunk(llm_graph_input_mem_hybr
         streams = ggml_add(ctx0, build_lora_mm(mix, streams), build_lora_mm(w, u));
     };
 
+    // Optional lossy compression of the three residual streams when crossing devices.
+    // LLAMA_BOUNDARY_TYPE selects the transfer type: f16 (2x smaller than f32),
+    // q8_0 (~1.9x smaller again), q5_0 or q4_0 (smaller, lower precision).
+    std::string boundary_type;
+    if (const char * env_boundary_type = std::getenv("LLAMA_BOUNDARY_TYPE"); env_boundary_type && *env_boundary_type) {
+        boundary_type = env_boundary_type;
+    } else if (const char * env_boundary_f16 = std::getenv("LLAMA_BOUNDARY_F16"); env_boundary_f16 && std::atoi(env_boundary_f16) != 0) {
+        boundary_type = "f16";
+    }
+    ggml_type boundary_ggml_type = GGML_TYPE_F32;
+    if (boundary_type == "f16") {
+        boundary_ggml_type = GGML_TYPE_F16;
+    } else if (boundary_type == "q8_0") {
+        boundary_ggml_type = GGML_TYPE_Q8_0;
+    } else if (boundary_type == "q5_0") {
+        boundary_ggml_type = GGML_TYPE_Q5_0;
+    } else if (boundary_type == "q4_0") {
+        boundary_ggml_type = GGML_TYPE_Q4_0;
+    } else if (!boundary_type.empty() && boundary_type != "0" && boundary_type != "f32") {
+        GGML_ABORT("unsupported LLAMA_BOUNDARY_TYPE: %s", boundary_type.c_str());
+    }
+    auto backend_for_dev = [&](ggml_backend_dev_t dev) -> ggml_backend_t {
+        for (int i = 0; i < ggml_backend_sched_get_n_backends(sched); ++i) {
+            ggml_backend_t backend = ggml_backend_sched_get_backend(sched, i);
+            if (ggml_backend_get_device(backend) == dev) {
+                return backend;
+            }
+        }
+        return nullptr;
+    };
+
     for (int il = 0; il < n_layer; ++il) {
         const auto & l = model.layers[il];
         auto * cur      = read(l.hc_attn_read, l.attn_norm, il);
@@ -276,6 +310,25 @@ ggml_tensor * llama_model_nemochonk::graph::build_trunk(llm_graph_input_mem_hybr
             write(l.hc_ffn_mix, l.hc_ffn_write, cur);
         }
         cb(streams, "l_out", il);
+
+        // Optional lossy compression of the three residual streams when crossing devices.
+        if (boundary_ggml_type != GGML_TYPE_F32 && il + 1 < n_layer && model.dev_layer(il) != model.dev_layer(il + 1)) {
+            ggml_backend_t backend_prev = backend_for_dev(model.dev_layer(il));
+            ggml_backend_t backend_next = backend_for_dev(model.dev_layer(il + 1));
+            if (backend_prev && backend_next && backend_prev != backend_next) {
+                const std::array<int64_t, GGML_MAX_DIMS> ne = {
+                    streams->ne[0], streams->ne[1], streams->ne[2], streams->ne[3]
+                };
+                ggml_tensor * flat = ggml_reshape_1d(ctx0, streams, ggml_nelements(streams));
+                ggml_tensor * packed = ggml_cast(ctx0, flat, boundary_ggml_type);
+                cb(packed, "l_out_packed", il);
+                ggml_backend_sched_set_tensor_backend(sched, packed, backend_prev);
+                ggml_tensor * unpacked = ggml_cast(ctx0, packed, GGML_TYPE_F32);
+                cb(unpacked, "l_in_packed", il);
+                ggml_backend_sched_set_tensor_backend(sched, unpacked, backend_next);
+                streams = ggml_reshape_4d(ctx0, unpacked, ne[0], ne[1], ne[2], ne[3]);
+            }
+        }
     }
     return read(model.hc_head_read, model.output_norm, -1);
 }

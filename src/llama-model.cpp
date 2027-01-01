@@ -1983,7 +1983,15 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     // (e.g. when a draft model is pinned to a single GPU via --spec-draft-device).
     std::vector<int> layer_device_map;
     bool use_layer_map = false;
-    if (const char * env = std::getenv("LLAMA_LAYER_DEVICE_MAP"); env && *env) {
+    // LLAMA_DRAFT_LAYER_DEVICE_MAP is used for the MTP draft model (41 layers + output)
+    // so its weights can be placed independently of the target model.
+    const char * layer_map_env = "LLAMA_LAYER_DEVICE_MAP";
+    if (n_layer_all >= 41) {
+        if (const char * env = std::getenv("LLAMA_DRAFT_LAYER_DEVICE_MAP"); env && *env) {
+            layer_map_env = "LLAMA_DRAFT_LAYER_DEVICE_MAP";
+        }
+    }
+    if (const char * env = std::getenv(layer_map_env); env && *env) {
         const char * p = env;
         while (*p) {
             char * end = nullptr;
@@ -2013,8 +2021,8 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
             }
         }
         if (use_layer_map) {
-            fprintf(stderr, "load_tensors: using LLAMA_LAYER_DEVICE_MAP for %d layers + output over %zu devices\n",
-                    n_layer_all, devices.size());
+            fprintf(stderr, "load_tensors: using %s for %d layers + output over %zu devices\n",
+                    layer_map_env, n_layer_all, devices.size());
         }
     }
 
